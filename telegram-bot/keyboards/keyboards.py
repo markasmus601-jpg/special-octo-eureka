@@ -1,5 +1,6 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from utils.helpers import fmt_date
 
 
 def main_menu_kb():
@@ -14,7 +15,10 @@ def main_menu_kb():
 def dates_kb(dates: list):
     builder = InlineKeyboardBuilder()
     for date in dates:
-        builder.row(InlineKeyboardButton(text=f"📆 {date}", callback_data=f"date_{date}"))
+        builder.row(InlineKeyboardButton(
+            text=f"📆 {fmt_date(date)}",
+            callback_data=f"date_{date}"
+        ))
     builder.row(InlineKeyboardButton(text="🏠 Главное меню", callback_data="main_menu"))
     return builder.as_markup()
 

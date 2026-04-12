@@ -2,7 +2,6 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import uuid
 import logging
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
@@ -15,6 +14,7 @@ from keyboards.keyboards import (
     cancel_confirm_kb, portfolio_kb
 )
 from utils.scheduler import schedule_reminder
+from utils.helpers import fmt_date
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -97,13 +97,13 @@ async def show_times(callback: CallbackQuery):
     times = await db.get_available_slots(date)
     if not times:
         await callback.message.edit_text(
-            f"😔 На <b>{date}</b> нет свободных слотов.",
+            f"😔 На <b>{fmt_date(date)}</b> нет свободных слотов.",
             parse_mode="HTML",
             reply_markup=dates_kb(await db.get_available_dates())
         )
         return
     await callback.message.edit_text(
-        f"🕐 <b>Доступное время на {date}:</b>",
+        f"🕐 <b>Доступное время на {fmt_date(date)}:</b>",
         parse_mode="HTML",
         reply_markup=times_kb(date, times)
     )
@@ -119,7 +119,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
     if existing:
         await callback.message.edit_text(
             f"⚠️ <b>У вас уже есть запись:</b>\n\n"
-            f"📆 {existing['date']} в 🕐 {existing['time']}\n\n"
+            f"📆 {fmt_date(existing['date'])} в 🕐 {existing['time']}\n\n"
             f"Сначала отмените текущую запись.",
             parse_mode="HTML",
             reply_markup=main_menu_kb()
@@ -129,7 +129,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
     await state.update_data(date=date, time=time)
     await state.set_state(BookingFSM.waiting_name)
     await callback.message.edit_text(
-        f"✅ Вы выбрали: <b>{date}</b> в <b>{time}</b>\n\n"
+        f"✅ Вы выбрали: <b>{fmt_date(date)}</b> в <b>{time}</b>\n\n"
         f"Введите ваше <b>имя</b>:",
         parse_mode="HTML"
     )
@@ -155,7 +155,7 @@ async def get_phone(message: Message, state: FSMContext):
         f"📋 <b>Проверьте данные:</b>\n\n"
         f"👤 Имя: <b>{data['name']}</b>\n"
         f"📞 Телефон: <b>{phone}</b>\n"
-        f"📆 Дата: <b>{data['date']}</b>\n"
+        f"📆 Дата: <b>{fmt_date(data['date'])}</b>\n"
         f"🕐 Время: <b>{data['time']}</b>\n\n"
         f"Всё верно?",
         parse_mode="HTML",
@@ -185,7 +185,7 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text(
         f"🎉 <b>Вы записаны!</b>\n\n"
-        f"📆 Дата: <b>{data['date']}</b>\n"
+        f"📆 Дата: <b>{fmt_date(data['date'])}</b>\n"
         f"🕐 Время: <b>{data['time']}</b>\n\n"
         f"{'⏰ Напоминание придёт за 24 часа.' if scheduled else ''}\n"
         f"Если нужно отменить — нажмите «Отменить запись» в меню.",
@@ -201,7 +201,7 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
             f"👤 {data['name']}\n"
             f"📞 {data['phone']}\n"
             f"🆔 @{user.username or user.id}\n"
-            f"📆 {data['date']} в {data['time']}",
+            f"📆 {fmt_date(data['date'])} в {data['time']}",
             parse_mode="HTML"
         )
     except Exception as e:
@@ -219,7 +219,7 @@ async def cancel_booking_start(callback: CallbackQuery):
         return
     await callback.message.edit_text(
         f"❓ <b>Отменить запись?</b>\n\n"
-        f"📆 {booking['date']} в 🕐 {booking['time']}",
+        f"📆 {fmt_date(booking['date'])} в 🕐 {booking['time']}",
         parse_mode="HTML",
         reply_markup=cancel_confirm_kb()
     )
@@ -238,7 +238,7 @@ async def confirm_cancel(callback: CallbackQuery):
 
     await callback.message.edit_text(
         f"✅ <b>Запись отменена.</b>\n\n"
-        f"📆 {booking['date']} в {booking['time']} снова свободно.",
+        f"📆 {fmt_date(booking['date'])} в {booking['time']} снова свободно.",
         parse_mode="HTML",
         reply_markup=main_menu_kb()
     )
@@ -249,7 +249,7 @@ async def confirm_cancel(callback: CallbackQuery):
             ADMIN_ID,
             f"❌ <b>Запись отменена клиентом</b>\n\n"
             f"👤 {booking['name']} ({booking['phone']})\n"
-            f"📆 {booking['date']} в {booking['time']}",
+            f"📆 {fmt_date(booking['date'])} в {booking['time']}",
             parse_mode="HTML"
         )
     except Exception as e:
