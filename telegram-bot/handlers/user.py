@@ -236,19 +236,20 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
         reply_markup=main_menu_kb()
     )
 
-    from config import ADMIN_ID
-    try:
-        await callback.bot.send_message(
-            ADMIN_ID,
-            f"📬 <b>Новая запись!</b>\n\n"
-            f"👤 {data['name']}\n"
-            f"📞 {data['phone']}\n"
-            f"🆔 @{user.username or user.id}\n"
-            f"📆 {fmt_date(data['date'])} в {data['time']}",
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logger.error(f"Не удалось уведомить админа: {e}")
+    from config import ADMIN_IDS
+    for admin_id in ADMIN_IDS:
+        try:
+            await callback.bot.send_message(
+                admin_id,
+                f"📬 <b>Новая запись!</b>\n\n"
+                f"👤 {data['name']}\n"
+                f"📞 {data['phone']}\n"
+                f"🆔 @{user.username or user.id}\n"
+                f"📆 {fmt_date(data['date'])} в {data['time']}",
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.error(f"Не удалось уведомить админа {admin_id}: {e}")
 
 
 # ─── Отмена записи ───────────────────────────────────────────────────────────
@@ -289,14 +290,15 @@ async def confirm_cancel(callback: CallbackQuery):
         reply_markup=main_menu_kb()
     )
 
-    from config import ADMIN_ID
-    try:
-        await callback.bot.send_message(
-            ADMIN_ID,
-            f"❌ <b>Клиент отменил запись</b>\n\n"
-            f"👤 {booking['name']} ({booking['phone']})\n"
-            f"📆 {fmt_date(booking['date'])} в {booking['time']}",
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logger.error(f"Не удалось уведомить админа: {e}")
+    from config import ADMIN_IDS
+    for admin_id in ADMIN_IDS:
+        try:
+            await callback.bot.send_message(
+                admin_id,
+                f"❌ <b>Клиент отменил запись</b>\n\n"
+                f"👤 {booking['name']} ({booking['phone']})\n"
+                f"📆 {fmt_date(booking['date'])} в {booking['time']}",
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.error(f"Не удалось уведомить админа {admin_id}: {e}")

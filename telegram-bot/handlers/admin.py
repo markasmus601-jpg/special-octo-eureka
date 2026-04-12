@@ -9,7 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.filters import Command
 
-from config import ADMIN_ID
+from config import ADMIN_IDS
 from database import db
 from keyboards.keyboards import (
     admin_menu_kb, admin_bookings_kb, main_menu_kb,
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_admin(user_id: int) -> bool:
-    return user_id == ADMIN_ID
+    return user_id in ADMIN_IDS
 
 
 class AdminFSM(StatesGroup):
