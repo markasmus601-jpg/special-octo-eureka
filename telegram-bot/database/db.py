@@ -32,8 +32,24 @@ async def init_db():
                 date TEXT NOT NULL UNIQUE
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS prices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                price TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS portfolio_photos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_id TEXT NOT NULL,
+                caption TEXT DEFAULT ''
+            )
+        """)
         await db.commit()
 
+
+# ─── Слоты ───────────────────────────────────────────────────────────────────
 
 async def get_available_dates():
     async with aiosqlite.connect(DB_PATH) as db:
@@ -90,6 +106,8 @@ async def remove_slot(date: str, time: str):
         await db.execute("DELETE FROM slots WHERE date = ? AND time = ?", (date, time))
         await db.commit()
 
+
+# ─── Записи ──────────────────────────────────────────────────────────────────
 
 async def book_slot(user_id: int, username: str, name: str, phone: str, date: str, time: str, job_id: str = None):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -161,25 +179,6 @@ async def get_bookings_for_date(date: str):
             return [dict(row) for row in rows]
 
 
-async def close_day(date: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("INSERT OR IGNORE INTO closed_days (date) VALUES (?)", (date,))
-        await db.commit()
-
-
-async def open_day(date: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("DELETE FROM closed_days WHERE date = ?", (date,))
-        await db.commit()
-
-
-async def is_day_closed(date: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT 1 FROM closed_days WHERE date = ?", (date,)) as cursor:
-            row = await cursor.fetchone()
-            return row is not None
-
-
 async def get_all_bookings_for_reminder():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -205,3 +204,71 @@ async def get_last_booking_id(user_id: int):
         ) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else None
+
+
+# ─── Закрытые дни ────────────────────────────────────────────────────────────
+
+async def close_day(date: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("INSERT OR IGNORE INTO closed_days (date) VALUES (?)", (date,))
+        await db.commit()
+
+
+async def open_day(date: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM closed_days WHERE date = ?", (date,))
+        await db.commit()
+
+
+async def is_day_closed(date: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT 1 FROM closed_days WHERE date = ?", (date,)) as cursor:
+            row = await cursor.fetchone()
+            return row is not None
+
+
+# ─── Прайс ───────────────────────────────────────────────────────────────────
+
+async def get_prices():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM prices ORDER BY id") as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+async def add_price(name: str, price: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("INSERT INTO prices (name, price) VALUES (?, ?)", (name, price))
+        await db.commit()
+
+
+async def delete_price(price_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM prices WHERE id = ?", (price_id,))
+        await db.commit()
+
+
+# ─── Фото портфолио ──────────────────────────────────────────────────────────
+
+async def get_photos():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM portfolio_photos ORDER BY id") as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+async def add_photo(file_id: str, caption: str = ""):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO portfolio_photos (file_id, caption) VALUES (?, ?)",
+            (file_id, caption)
+        )
+        await db.commit()
+
+
+async def delete_photo(photo_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM portfolio_photos WHERE id = ?", (photo_id,))
+        await db.commit()

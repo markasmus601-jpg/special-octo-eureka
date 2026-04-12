@@ -4,27 +4,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import logging
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InputMediaPhoto
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from database import db
 from keyboards.keyboards import (
     main_menu_kb, dates_kb, times_kb, confirm_kb,
-    cancel_confirm_kb, portfolio_kb
+    cancel_confirm_kb, portfolio_link_kb, portfolio_back_kb
 )
 from utils.scheduler import schedule_reminder
 from utils.helpers import fmt_date
 
 router = Router()
 logger = logging.getLogger(__name__)
-
-PRICES_TEXT = (
-    "💅 <b>Прайс-лист</b>\n\n"
-    "• Французский маникюр (Френч) — <b>1000₽</b>\n"
-    "• Квадратная форма — <b>500₽</b>\n\n"
-    "Для записи нажмите кнопку ниже 👇"
-)
 
 
 class BookingFSM(StatesGroup):
@@ -38,7 +31,7 @@ async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "👋 <b>Добро пожаловать!</b>\n\n"
-        "Я помогу вам записаться на маникюр.\n"
+        "Я помогу вам записаться на маникюр 💅\n"
         "Выберите действие:",
         parse_mode="HTML",
         reply_markup=main_menu_kb()
@@ -55,23 +48,67 @@ async def main_menu(callback: CallbackQuery, state: FSMContext):
     )
 
 
+@router.callback_query(F.data == "noop")
+async def noop(callback: CallbackQuery):
+    await callback.answer()
+
+
+# ─── Прайс ───────────────────────────────────────────────────────────────────
+
 @router.callback_query(F.data == "prices")
 async def show_prices(callback: CallbackQuery):
-    await callback.message.edit_text(
-        PRICES_TEXT,
-        parse_mode="HTML",
-        reply_markup=main_menu_kb()
-    )
+    prices = await db.get_prices()
+    if not prices:
+        text = (
+            "💅 <b>Прайс-лист</b>\n\n"
+            "Прайс пока не заполнен, уточняйте у мастера."
+        )
+    else:
+        lines = "\n".join(f"• {p['name']} — <b>{p['price']}₽</b>" for p in prices)
+        text = f"💅 <b>Прайс-лист</b>\n\n{lines}"
+    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=main_menu_kb())
 
+
+# ─── Портфолио ───────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "portfolio")
 async def show_portfolio(callback: CallbackQuery):
+    photos = await db.get_photos()
+    if not photos:
+        await callback.message.edit_text(
+            "🖼 <b>Портфолио мастера</b>\n\nФотографии пока не добавлены.\nСмотрите работы в Pinterest:",
+            parse_mode="HTML",
+            reply_markup=portfolio_link_kb()
+        )
+        return
+
     await callback.message.edit_text(
-        "🖼 <b>Портфолио</b>\n\nПосмотрите мои работы в Pinterest:",
-        parse_mode="HTML",
-        reply_markup=portfolio_kb()
+        f"🖼 <b>Портфолио мастера</b>\n\nОтправляю фото ({len(photos)} шт.)...",
+        parse_mode="HTML"
     )
 
+    if len(photos) == 1:
+        await callback.message.answer_photo(
+            photos[0]["file_id"],
+            caption=photos[0].get("caption") or "💅 Работа мастера",
+            reply_markup=portfolio_back_kb()
+        )
+    else:
+        media = [
+            InputMediaPhoto(
+                media=p["file_id"],
+                caption=p.get("caption") or ""
+            )
+            for p in photos[:10]
+        ]
+        await callback.message.answer_media_group(media)
+        await callback.message.answer(
+            "💅 Больше работ в Pinterest:",
+            reply_markup=portfolio_link_kb()
+        )
+
+
+# ─── Запись ──────────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "book")
 async def show_dates(callback: CallbackQuery, state: FSMContext):
@@ -79,13 +116,13 @@ async def show_dates(callback: CallbackQuery, state: FSMContext):
     dates = await db.get_available_dates()
     if not dates:
         await callback.message.edit_text(
-            "😔 <b>Свободных дат нет.</b>\n\nПопробуйте позже.",
+            "😔 <b>Свободных дат нет.</b>\n\nПопробуйте позже или свяжитесь с мастером.",
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
         return
     await callback.message.edit_text(
-        "📅 <b>Выберите дату:</b>",
+        "📅 <b>Выберите дату записи:</b>",
         parse_mode="HTML",
         reply_markup=dates_kb(dates)
     )
@@ -103,7 +140,7 @@ async def show_times(callback: CallbackQuery):
         )
         return
     await callback.message.edit_text(
-        f"🕐 <b>Доступное время на {fmt_date(date)}:</b>",
+        f"🕐 <b>Выберите время на {fmt_date(date)}:</b>",
         parse_mode="HTML",
         reply_markup=times_kb(date, times)
     )
@@ -120,7 +157,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_text(
             f"⚠️ <b>У вас уже есть запись:</b>\n\n"
             f"📆 {fmt_date(existing['date'])} в 🕐 {existing['time']}\n\n"
-            f"Сначала отмените текущую запись.",
+            f"Чтобы записаться на другое время — сначала отмените текущую запись.",
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
@@ -129,7 +166,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
     await state.update_data(date=date, time=time)
     await state.set_state(BookingFSM.waiting_name)
     await callback.message.edit_text(
-        f"✅ Вы выбрали: <b>{fmt_date(date)}</b> в <b>{time}</b>\n\n"
+        f"✅ Выбрано: <b>{fmt_date(date)}</b> в <b>{time}</b>\n\n"
         f"Введите ваше <b>имя</b>:",
         parse_mode="HTML"
     )
@@ -152,7 +189,7 @@ async def get_phone(message: Message, state: FSMContext):
     data = await state.get_data()
     await state.set_state(BookingFSM.confirm)
     await message.answer(
-        f"📋 <b>Проверьте данные:</b>\n\n"
+        f"📋 <b>Проверьте данные перед подтверждением:</b>\n\n"
         f"👤 Имя: <b>{data['name']}</b>\n"
         f"📞 Телефон: <b>{phone}</b>\n"
         f"📆 Дата: <b>{fmt_date(data['date'])}</b>\n"
@@ -180,15 +217,14 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
     )
 
     scheduled = schedule_reminder(callback.bot, user.id, data["date"], data["time"], job_id)
-
     await state.clear()
 
     await callback.message.edit_text(
-        f"🎉 <b>Вы записаны!</b>\n\n"
+        f"🎉 <b>Запись подтверждена!</b>\n\n"
         f"📆 Дата: <b>{fmt_date(data['date'])}</b>\n"
         f"🕐 Время: <b>{data['time']}</b>\n\n"
-        f"{'⏰ Напоминание придёт за 24 часа.' if scheduled else ''}\n"
-        f"Если нужно отменить — нажмите «Отменить запись» в меню.",
+        f"{'⏰ Напоминание придёт за 24 часа до визита.' if scheduled else ''}\n\n"
+        f"Ждём вас! 💅",
         parse_mode="HTML",
         reply_markup=main_menu_kb()
     )
@@ -208,12 +244,15 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
         logger.error(f"Не удалось уведомить админа: {e}")
 
 
+# ─── Отмена записи ───────────────────────────────────────────────────────────
+
 @router.callback_query(F.data == "cancel_booking")
 async def cancel_booking_start(callback: CallbackQuery):
     booking = await db.get_user_booking(callback.from_user.id)
     if not booking:
         await callback.message.edit_text(
-            "ℹ️ У вас нет активных записей.",
+            "ℹ️ <b>У вас нет активных записей.</b>",
+            parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
         return
@@ -238,7 +277,7 @@ async def confirm_cancel(callback: CallbackQuery):
 
     await callback.message.edit_text(
         f"✅ <b>Запись отменена.</b>\n\n"
-        f"📆 {fmt_date(booking['date'])} в {booking['time']} снова свободно.",
+        f"Слот {fmt_date(booking['date'])} в {booking['time']} снова свободен.",
         parse_mode="HTML",
         reply_markup=main_menu_kb()
     )
@@ -247,7 +286,7 @@ async def confirm_cancel(callback: CallbackQuery):
     try:
         await callback.bot.send_message(
             ADMIN_ID,
-            f"❌ <b>Запись отменена клиентом</b>\n\n"
+            f"❌ <b>Клиент отменил запись</b>\n\n"
             f"👤 {booking['name']} ({booking['phone']})\n"
             f"📆 {fmt_date(booking['date'])} в {booking['time']}",
             parse_mode="HTML"
