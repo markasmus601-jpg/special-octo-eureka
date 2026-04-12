@@ -31,7 +31,7 @@ async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "👋 <b>Добро пожаловать!</b>\n\n"
-        "Я помогу вам записаться на маникюр 💅\n"
+        "Я помогу вам записаться на приём 💅\n"
         "Выберите действие:",
         parse_mode="HTML",
         reply_markup=main_menu_kb()
@@ -41,11 +41,18 @@ async def cmd_start(message: Message, state: FSMContext):
 @router.callback_query(F.data == "main_menu")
 async def main_menu(callback: CallbackQuery, state: FSMContext):
     await state.clear()
-    await callback.message.edit_text(
-        "👋 <b>Главное меню</b>\n\nВыберите действие:",
-        parse_mode="HTML",
-        reply_markup=main_menu_kb()
-    )
+    try:
+        await callback.message.edit_text(
+            "👋 <b>Главное меню</b>\n\nВыберите действие:",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb()
+        )
+    except Exception:
+        await callback.message.answer(
+            "👋 <b>Главное меню</b>\n\nВыберите действие:",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb()
+        )
 
 
 @router.callback_query(F.data == "noop")

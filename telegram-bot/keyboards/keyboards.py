@@ -7,7 +7,7 @@ from utils.helpers import fmt_date
 
 def main_menu_kb():
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text="📅 Записаться на маникюр", callback_data="book"))
+    builder.row(InlineKeyboardButton(text="📅 Записаться на приём", callback_data="book"))
     builder.row(
         InlineKeyboardButton(text="💅 Прайс-лист", callback_data="prices"),
         InlineKeyboardButton(text="🖼 Портфолио", callback_data="portfolio"),
