@@ -1,0 +1,256 @@
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import uuid
+import logging
+from aiogram import Router, F
+from aiogram.types import Message, CallbackQuery
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+
+from database import db
+from keyboards.keyboards import (
+    main_menu_kb, dates_kb, times_kb, confirm_kb,
+    cancel_confirm_kb, portfolio_kb
+)
+from utils.scheduler import schedule_reminder
+
+router = Router()
+logger = logging.getLogger(__name__)
+
+PRICES_TEXT = (
+    "💅 <b>Прайс-лист</b>\n\n"
+    "• Французский маникюр (Френч) — <b>1000₽</b>\n"
+    "• Квадратная форма — <b>500₽</b>\n\n"
+    "Для записи нажмите кнопку ниже 👇"
+)
+
+
+class BookingFSM(StatesGroup):
+    waiting_name = State()
+    waiting_phone = State()
+    confirm = State()
+
+
+@router.message(F.text == "/start")
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(
+        "👋 <b>Добро пожаловать!</b>\n\n"
+        "Я помогу вам записаться на маникюр.\n"
+        "Выберите действие:",
+        parse_mode="HTML",
+        reply_markup=main_menu_kb()
+    )
+
+
+@router.callback_query(F.data == "main_menu")
+async def main_menu(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.edit_text(
+        "👋 <b>Главное меню</b>\n\nВыберите действие:",
+        parse_mode="HTML",
+        reply_markup=main_menu_kb()
+    )
+
+
+@router.callback_query(F.data == "prices")
+async def show_prices(callback: CallbackQuery):
+    await callback.message.edit_text(
+        PRICES_TEXT,
+        parse_mode="HTML",
+        reply_markup=main_menu_kb()
+    )
+
+
+@router.callback_query(F.data == "portfolio")
+async def show_portfolio(callback: CallbackQuery):
+    await callback.message.edit_text(
+        "🖼 <b>Портфолио</b>\n\nПосмотрите мои работы в Pinterest:",
+        parse_mode="HTML",
+        reply_markup=portfolio_kb()
+    )
+
+
+@router.callback_query(F.data == "book")
+async def show_dates(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    dates = await db.get_available_dates()
+    if not dates:
+        await callback.message.edit_text(
+            "😔 <b>Свободных дат нет.</b>\n\nПопробуйте позже.",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb()
+        )
+        return
+    await callback.message.edit_text(
+        "📅 <b>Выберите дату:</b>",
+        parse_mode="HTML",
+        reply_markup=dates_kb(dates)
+    )
+
+
+@router.callback_query(F.data.startswith("date_"))
+async def show_times(callback: CallbackQuery):
+    date = callback.data.split("_", 1)[1]
+    times = await db.get_available_slots(date)
+    if not times:
+        await callback.message.edit_text(
+            f"😔 На <b>{date}</b> нет свободных слотов.",
+            parse_mode="HTML",
+            reply_markup=dates_kb(await db.get_available_dates())
+        )
+        return
+    await callback.message.edit_text(
+        f"🕐 <b>Доступное время на {date}:</b>",
+        parse_mode="HTML",
+        reply_markup=times_kb(date, times)
+    )
+
+
+@router.callback_query(F.data.startswith("time_"))
+async def select_time(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split("_", 2)
+    date = parts[1]
+    time = parts[2]
+
+    existing = await db.get_user_booking(callback.from_user.id)
+    if existing:
+        await callback.message.edit_text(
+            f"⚠️ <b>У вас уже есть запись:</b>\n\n"
+            f"📆 {existing['date']} в 🕐 {existing['time']}\n\n"
+            f"Сначала отмените текущую запись.",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb()
+        )
+        return
+
+    await state.update_data(date=date, time=time)
+    await state.set_state(BookingFSM.waiting_name)
+    await callback.message.edit_text(
+        f"✅ Вы выбрали: <b>{date}</b> в <b>{time}</b>\n\n"
+        f"Введите ваше <b>имя</b>:",
+        parse_mode="HTML"
+    )
+
+
+@router.message(BookingFSM.waiting_name)
+async def get_name(message: Message, state: FSMContext):
+    await state.update_data(name=message.text.strip())
+    await state.set_state(BookingFSM.waiting_phone)
+    await message.answer(
+        "📞 Введите ваш <b>номер телефона</b>:",
+        parse_mode="HTML"
+    )
+
+
+@router.message(BookingFSM.waiting_phone)
+async def get_phone(message: Message, state: FSMContext):
+    phone = message.text.strip()
+    await state.update_data(phone=phone)
+    data = await state.get_data()
+    await state.set_state(BookingFSM.confirm)
+    await message.answer(
+        f"📋 <b>Проверьте данные:</b>\n\n"
+        f"👤 Имя: <b>{data['name']}</b>\n"
+        f"📞 Телефон: <b>{phone}</b>\n"
+        f"📆 Дата: <b>{data['date']}</b>\n"
+        f"🕐 Время: <b>{data['time']}</b>\n\n"
+        f"Всё верно?",
+        parse_mode="HTML",
+        reply_markup=confirm_kb()
+    )
+
+
+@router.callback_query(F.data == "confirm_booking", BookingFSM.confirm)
+async def confirm_booking(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    user = callback.from_user
+    job_id = f"reminder_{user.id}_{data['date']}_{data['time']}"
+
+    await db.book_slot(
+        user_id=user.id,
+        username=user.username or "",
+        name=data["name"],
+        phone=data["phone"],
+        date=data["date"],
+        time=data["time"],
+        job_id=job_id
+    )
+
+    scheduled = schedule_reminder(callback.bot, user.id, data["date"], data["time"], job_id)
+
+    await state.clear()
+
+    await callback.message.edit_text(
+        f"🎉 <b>Вы записаны!</b>\n\n"
+        f"📆 Дата: <b>{data['date']}</b>\n"
+        f"🕐 Время: <b>{data['time']}</b>\n\n"
+        f"{'⏰ Напоминание придёт за 24 часа.' if scheduled else ''}\n"
+        f"Если нужно отменить — нажмите «Отменить запись» в меню.",
+        parse_mode="HTML",
+        reply_markup=main_menu_kb()
+    )
+
+    from config import ADMIN_ID
+    try:
+        await callback.bot.send_message(
+            ADMIN_ID,
+            f"📬 <b>Новая запись!</b>\n\n"
+            f"👤 {data['name']}\n"
+            f"📞 {data['phone']}\n"
+            f"🆔 @{user.username or user.id}\n"
+            f"📆 {data['date']} в {data['time']}",
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.error(f"Не удалось уведомить админа: {e}")
+
+
+@router.callback_query(F.data == "cancel_booking")
+async def cancel_booking_start(callback: CallbackQuery):
+    booking = await db.get_user_booking(callback.from_user.id)
+    if not booking:
+        await callback.message.edit_text(
+            "ℹ️ У вас нет активных записей.",
+            reply_markup=main_menu_kb()
+        )
+        return
+    await callback.message.edit_text(
+        f"❓ <b>Отменить запись?</b>\n\n"
+        f"📆 {booking['date']} в 🕐 {booking['time']}",
+        parse_mode="HTML",
+        reply_markup=cancel_confirm_kb()
+    )
+
+
+@router.callback_query(F.data == "confirm_cancel")
+async def confirm_cancel(callback: CallbackQuery):
+    booking = await db.cancel_booking_by_user(callback.from_user.id)
+    if not booking:
+        await callback.message.edit_text("ℹ️ Запись не найдена.", reply_markup=main_menu_kb())
+        return
+
+    if booking.get("reminder_job_id"):
+        from utils.scheduler import cancel_reminder
+        cancel_reminder(booking["reminder_job_id"])
+
+    await callback.message.edit_text(
+        f"✅ <b>Запись отменена.</b>\n\n"
+        f"📆 {booking['date']} в {booking['time']} снова свободно.",
+        parse_mode="HTML",
+        reply_markup=main_menu_kb()
+    )
+
+    from config import ADMIN_ID
+    try:
+        await callback.bot.send_message(
+            ADMIN_ID,
+            f"❌ <b>Запись отменена клиентом</b>\n\n"
+            f"👤 {booking['name']} ({booking['phone']})\n"
+            f"📆 {booking['date']} в {booking['time']}",
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.error(f"Не удалось уведомить админа: {e}")
