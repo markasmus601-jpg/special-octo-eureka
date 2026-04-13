@@ -40,9 +40,6 @@ async def run_webhook(bot: Bot, dp: Dispatcher):
     webhook_url = f"https://{WEBHOOK_HOST}/api/webhook"
     logger.info(f"Режим: webhook → {webhook_url}")
 
-    await bot.delete_webhook()
-    await bot.set_webhook(webhook_url)
-
     app = web.Application()
 
     async def healthz(request):
@@ -62,6 +59,11 @@ async def run_webhook(bot: Bot, dp: Dispatcher):
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
     logger.info(f"Webhook-сервер запущен на порту {PORT}")
+
+    # Регистрируем webhook ПОСЛЕ запуска сервера
+    await bot.delete_webhook()
+    await bot.set_webhook(webhook_url)
+    logger.info(f"Webhook зарегистрирован: {webhook_url}")
 
     try:
         await asyncio.sleep(float("inf"))
