@@ -65,6 +65,9 @@ async def main():
 
     runner = await start_healthz_server()
 
+    await bot.delete_webhook(drop_pending_updates=False)
+    logger.info("Webhook удалён, запускаю polling")
+
     try:
         await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
     finally:
