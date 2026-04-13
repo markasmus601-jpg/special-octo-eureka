@@ -11,7 +11,7 @@ from aiogram.fsm.state import State, StatesGroup
 from database import db
 from keyboards.keyboards import (
     main_menu_kb, dates_kb, times_kb, confirm_kb,
-    cancel_confirm_kb, portfolio_link_kb, portfolio_back_kb
+    cancel_confirm_kb, portfolio_back_kb
 )
 from utils.scheduler import schedule_reminder
 from utils.helpers import fmt_date
@@ -83,9 +83,9 @@ async def show_portfolio(callback: CallbackQuery):
     photos = await db.get_photos()
     if not photos:
         await callback.message.edit_text(
-            "🖼 <b>Портфолио мастера</b>\n\nФотографии пока не добавлены.\nСмотрите работы в Pinterest:",
+            "🖼 <b>Портфолио мастера</b>\n\nФотографии пока не добавлены.",
             parse_mode="HTML",
-            reply_markup=portfolio_link_kb()
+            reply_markup=main_menu_kb()
         )
         return
 
@@ -110,8 +110,8 @@ async def show_portfolio(callback: CallbackQuery):
         ]
         await callback.message.answer_media_group(media)
         await callback.message.answer(
-            "💅 Больше работ в Pinterest:",
-            reply_markup=portfolio_link_kb()
+            "💅 Это все работы мастера.",
+            reply_markup=portfolio_back_kb()
         )
 
 

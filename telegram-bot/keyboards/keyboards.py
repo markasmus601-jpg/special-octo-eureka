@@ -124,16 +124,6 @@ def admin_photos_kb(photos: list):
 
 # ─── Портфолио ───────────────────────────────────────────────────────────────
 
-def portfolio_link_kb():
-    builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(
-        text="🖼 Смотреть портфолио в Pinterest",
-        url="https://ru.pinterest.com/crystalwithluv/_created/"
-    ))
-    builder.row(InlineKeyboardButton(text="🏠 Главное меню", callback_data="main_menu"))
-    return builder.as_markup()
-
-
 def portfolio_back_kb():
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🏠 Главное меню", callback_data="main_menu"))
