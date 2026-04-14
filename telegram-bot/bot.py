@@ -20,7 +20,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-PORT = int(os.getenv("PORT", "8080"))
+PORT = int(os.getenv("PORT", "0"))
+IS_PRODUCTION = "PORT" in os.environ
 
 
 async def start_healthz_server():
@@ -63,7 +64,9 @@ async def main():
 
     logger.info("Бот запущен!")
 
-    runner = await start_healthz_server()
+    runner = None
+    if IS_PRODUCTION:
+        runner = await start_healthz_server()
 
     await bot.delete_webhook(drop_pending_updates=False)
     logger.info("Webhook удалён, запускаю polling")
@@ -73,7 +76,8 @@ async def main():
     finally:
         scheduler.shutdown()
         await bot.session.close()
-        await runner.cleanup()
+        if runner:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":
