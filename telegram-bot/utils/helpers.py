@@ -18,3 +18,24 @@ def parse_date(date_str: str) -> str:
         return date_str
     except Exception:
         return date_str
+
+
+def is_valid_date(date_str: str) -> bool:
+    """Проверяет что строка является корректной датой в формате ДД.ММ.ГГГГ"""
+    from datetime import datetime
+    try:
+        date_str = date_str.strip().replace("/", ".").replace("-", ".")
+        datetime.strptime(date_str, "%d.%m.%Y")
+        return True
+    except Exception:
+        return False
+
+
+def is_valid_time(time_str: str) -> bool:
+    """Проверяет что строка является корректным временем в формате ЧЧ:ММ"""
+    from datetime import datetime
+    try:
+        datetime.strptime(time_str.strip(), "%H:%M")
+        return True
+    except Exception:
+        return False

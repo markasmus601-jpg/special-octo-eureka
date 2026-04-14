@@ -53,6 +53,7 @@ async def main_menu(callback: CallbackQuery, state: FSMContext):
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "noop")
@@ -74,6 +75,7 @@ async def show_prices(callback: CallbackQuery):
         lines = "\n".join(f"• {p['name']} — <b>{p['price']}₽</b>" for p in prices)
         text = f"💅 <b>Прайс-лист</b>\n\n{lines}"
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=main_menu_kb())
+    await callback.answer()
 
 
 # ─── Портфолио ───────────────────────────────────────────────────────────────
@@ -87,12 +89,14 @@ async def show_portfolio(callback: CallbackQuery):
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
+        await callback.answer()
         return
 
     await callback.message.edit_text(
         f"🖼 <b>Портфолио мастера</b>\n\nОтправляю фото ({len(photos)} шт.)...",
         parse_mode="HTML"
     )
+    await callback.answer()
 
     if len(photos) == 1:
         await callback.message.answer_photo(
@@ -127,12 +131,14 @@ async def show_dates(callback: CallbackQuery, state: FSMContext):
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
+        await callback.answer()
         return
     await callback.message.edit_text(
         "📅 <b>Выберите дату записи:</b>",
         parse_mode="HTML",
         reply_markup=dates_kb(dates)
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("date_"))
@@ -140,17 +146,27 @@ async def show_times(callback: CallbackQuery):
     date = callback.data.split("_", 1)[1]
     times = await db.get_available_slots(date)
     if not times:
-        await callback.message.edit_text(
-            f"😔 На <b>{fmt_date(date)}</b> нет свободных слотов.",
-            parse_mode="HTML",
-            reply_markup=dates_kb(await db.get_available_dates())
-        )
+        dates = await db.get_available_dates()
+        if dates:
+            await callback.message.edit_text(
+                f"😔 На <b>{fmt_date(date)}</b> нет свободных слотов. Выберите другую дату:",
+                parse_mode="HTML",
+                reply_markup=dates_kb(dates)
+            )
+        else:
+            await callback.message.edit_text(
+                "😔 <b>Свободных дат нет.</b>\n\nПопробуйте позже.",
+                parse_mode="HTML",
+                reply_markup=main_menu_kb()
+            )
+        await callback.answer()
         return
     await callback.message.edit_text(
         f"🕐 <b>Выберите время на {fmt_date(date)}:</b>",
         parse_mode="HTML",
         reply_markup=times_kb(date, times)
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("time_"))
@@ -168,6 +184,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
+        await callback.answer()
         return
 
     await state.update_data(date=date, time=time)
@@ -177,6 +194,7 @@ async def select_time(callback: CallbackQuery, state: FSMContext):
         f"Введите ваше <b>имя</b>:",
         parse_mode="HTML"
     )
+    await callback.answer()
 
 
 @router.message(BookingFSM.waiting_name)
@@ -213,7 +231,7 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
     user = callback.from_user
     job_id = f"reminder_{user.id}_{data['date']}_{data['time']}"
 
-    await db.book_slot(
+    booked = await db.book_slot(
         user_id=user.id,
         username=user.username or "",
         name=data["name"],
@@ -222,6 +240,17 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
         time=data["time"],
         job_id=job_id
     )
+
+    if not booked:
+        await state.clear()
+        await callback.message.edit_text(
+            f"😔 <b>Этот слот уже занят.</b>\n\n"
+            f"Пожалуйста, выберите другое время.",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb()
+        )
+        await callback.answer()
+        return
 
     scheduled = schedule_reminder(callback.bot, user.id, data["date"], data["time"], job_id)
     await state.clear()
@@ -251,6 +280,8 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
         except Exception as e:
             logger.error(f"Не удалось уведомить админа {admin_id}: {e}")
 
+    await callback.answer()
+
 
 # ─── Отмена записи ───────────────────────────────────────────────────────────
 
@@ -263,6 +294,7 @@ async def cancel_booking_start(callback: CallbackQuery):
             parse_mode="HTML",
             reply_markup=main_menu_kb()
         )
+        await callback.answer()
         return
     await callback.message.edit_text(
         f"❓ <b>Отменить запись?</b>\n\n"
@@ -270,6 +302,7 @@ async def cancel_booking_start(callback: CallbackQuery):
         parse_mode="HTML",
         reply_markup=cancel_confirm_kb()
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "confirm_cancel")
@@ -277,6 +310,7 @@ async def confirm_cancel(callback: CallbackQuery):
     booking = await db.cancel_booking_by_user(callback.from_user.id)
     if not booking:
         await callback.message.edit_text("ℹ️ Запись не найдена.", reply_markup=main_menu_kb())
+        await callback.answer()
         return
 
     if booking.get("reminder_job_id"):
@@ -289,6 +323,7 @@ async def confirm_cancel(callback: CallbackQuery):
         parse_mode="HTML",
         reply_markup=main_menu_kb()
     )
+    await callback.answer()
 
     from config import ADMIN_IDS
     for admin_id in ADMIN_IDS:

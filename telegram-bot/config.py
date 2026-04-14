@@ -14,4 +14,5 @@ ADMIN_ID = ADMIN_IDS[0] if ADMIN_IDS else 0
 
 SCHEDULE_DAYS_AHEAD = 30
 
-DB_PATH = "telegram-bot/data/manicure.db"
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(_BASE_DIR, "data", "manicure.db")

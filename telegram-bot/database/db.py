@@ -109,8 +109,16 @@ async def remove_slot(date: str, time: str):
 
 # ─── Записи ──────────────────────────────────────────────────────────────────
 
-async def book_slot(user_id: int, username: str, name: str, phone: str, date: str, time: str, job_id: str = None):
+async def book_slot(user_id: int, username: str, name: str, phone: str, date: str, time: str, job_id: str = None) -> bool:
+    """Возвращает True если запись успешна, False если слот уже занят."""
     async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT is_available FROM slots WHERE date = ? AND time = ?",
+            (date, time)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if not row or row[0] != 1:
+            return False
         await db.execute(
             "UPDATE slots SET is_available = 0 WHERE date = ? AND time = ?",
             (date, time)
@@ -120,6 +128,7 @@ async def book_slot(user_id: int, username: str, name: str, phone: str, date: st
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (user_id, username, name, phone, date, time, job_id))
         await db.commit()
+        return True
 
 
 async def get_user_booking(user_id: int):
