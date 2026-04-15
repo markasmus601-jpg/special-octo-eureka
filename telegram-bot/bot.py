@@ -6,9 +6,8 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
 
-from config import BOT_TOKEN
+from config import BOT_TOKEN, DB_PATH
 from database.db import init_db
 from handlers.user import router as user_router
 from handlers.admin import router as admin_router
@@ -72,8 +71,13 @@ async def main():
     await init_db()
     logger.info("База данных инициализирована")
 
+    from storage import SQLiteStorage
+    import os
+    fsm_db_path = os.path.join(os.path.dirname(DB_PATH), "fsm_states.db")
+    storage = SQLiteStorage(fsm_db_path)
+
     bot = Bot(token=BOT_TOKEN)
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=storage)
 
     dp.include_router(admin_router)
     dp.include_router(user_router)
@@ -98,6 +102,7 @@ async def main():
     finally:
         scheduler.shutdown()
         await bot.session.close()
+        await storage.close()
         if runner:
             await runner.cleanup()
 

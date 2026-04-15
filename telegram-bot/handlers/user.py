@@ -283,6 +283,16 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data == "cancel_booking_flow")
+async def cancel_booking_flow(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.edit_text(
+        "❌ Запись отменена. Возвращаю в главное меню.",
+        reply_markup=main_menu_kb()
+    )
+    await callback.answer()
+
+
 # ─── Отмена записи ───────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "cancel_booking")
@@ -337,3 +347,17 @@ async def confirm_cancel(callback: CallbackQuery):
             )
         except Exception as e:
             logger.error(f"Не удалось уведомить админа {admin_id}: {e}")
+
+
+# ─── Catch-all ────────────────────────────────────────────────────────────────
+
+@router.message()
+async def fallback_handler(message: Message, state: FSMContext):
+    current_state = await state.get_state()
+    if current_state:
+        await state.clear()
+    await message.answer(
+        "👋 Не совсем понимаю. Давайте начнём сначала!\n\n"
+        "Выберите действие:",
+        reply_markup=main_menu_kb()
+    )
