@@ -5,9 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import asyncio
 import logging
 
+import aiohttp
 from aiohttp import web
 from aiogram import Bot, Dispatcher
-
 from aiogram.types import ErrorEvent
 
 from config import BOT_TOKEN, DB_PATH
@@ -44,6 +44,20 @@ async def start_healthz_server():
     return runner
 
 
+async def self_ping():
+    await asyncio.sleep(10)
+    url = f"http://127.0.0.1:{PORT}/healthz"
+    logger.info(f"Self-ping запущен: {url} каждые 45 сек")
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    pass
+            except Exception:
+                pass
+            await asyncio.sleep(45)
+
+
 async def main():
     if not BOT_TOKEN:
         logger.error("BOT_TOKEN не задан!")
@@ -73,8 +87,10 @@ async def main():
     logger.info("Бот запущен!")
 
     runner = None
+    ping_task = None
     if IS_PRODUCTION:
         runner = await start_healthz_server()
+        ping_task = asyncio.create_task(self_ping())
 
     await bot.delete_webhook(drop_pending_updates=False)
     logger.info("Webhook удалён, запускаю polling")
@@ -82,6 +98,8 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
     finally:
+        if ping_task:
+            ping_task.cancel()
         scheduler.shutdown(wait=False)
         await bot.session.close()
         await storage.close()
