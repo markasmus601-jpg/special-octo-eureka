@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 PORT = int(os.getenv("PORT", "0"))
 _DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(_DIR, "data")
+DATA_DIR = os.getenv("DATA_DIR", os.path.join(_DIR, "data"))
 os.makedirs(DATA_DIR, exist_ok=True)
 
 
