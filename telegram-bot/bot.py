@@ -8,6 +8,8 @@ import logging
 from aiohttp import web
 from aiogram import Bot, Dispatcher
 
+from aiogram.types import ErrorEvent
+
 from config import BOT_TOKEN, DB_PATH
 from database.db import init_db
 from handlers.user import router as user_router
@@ -59,6 +61,11 @@ async def main():
 
     dp.include_router(admin_router)
     dp.include_router(user_router)
+
+    @dp.errors()
+    async def global_error_handler(event: ErrorEvent):
+        logger.error(f"Ошибка при обработке update: {event.exception}", exc_info=event.exception)
+        return True
 
     scheduler.start()
     await restore_reminders(bot)
