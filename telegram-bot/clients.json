@@ -1,0 +1,7 @@
+[
+  {
+    "name": "Zapicnamanikure_bot",
+    "token_env": "BOT_TOKEN",
+    "admin_env": "ADMIN_ID"
+  }
+]
