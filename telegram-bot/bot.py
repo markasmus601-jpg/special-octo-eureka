@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 PORT = int(os.getenv("PORT", "0"))
 IS_PRODUCTION = "PORT" in os.environ
 
+SELF_PING_INTERVAL = 4 * 60  # каждые 4 минуты держим под живым
+
 
 async def start_healthz_server():
     from aiohttp import web
@@ -42,6 +44,24 @@ async def start_healthz_server():
     await site.start()
     logger.info(f"Health check сервер запущен на порту {PORT}")
     return runner
+
+
+async def self_ping_loop():
+    """Периодически пингует собственный healthz чтобы под не засыпал."""
+    import aiohttp
+    url = f"http://localhost:{PORT}/api/healthz"
+    await asyncio.sleep(30)  # даём серверу время подняться
+    while True:
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status == 200:
+                        logger.debug("Self-ping OK")
+                    else:
+                        logger.warning(f"Self-ping вернул статус {resp.status}")
+        except Exception as e:
+            logger.warning(f"Self-ping ошибка: {e}")
+        await asyncio.sleep(SELF_PING_INTERVAL)
 
 
 async def main():
@@ -67,6 +87,8 @@ async def main():
     runner = None
     if IS_PRODUCTION:
         runner = await start_healthz_server()
+        asyncio.create_task(self_ping_loop())
+        logger.info("Self-ping активирован")
 
     await bot.delete_webhook(drop_pending_updates=False)
     logger.info("Webhook удалён, запускаю polling")
