@@ -65,7 +65,17 @@ async def main():
     log.info("Бот запущен, polling...")
 
     try:
-        await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
+        while True:
+            try:
+                await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
+                break
+            except Exception as e:
+                if "Conflict" in str(e) or "conflict" in str(e):
+                    log.warning("Конфликт: другой экземпляр бота работает. Жду 30 сек...")
+                    await asyncio.sleep(30)
+                    await bot.delete_webhook(drop_pending_updates=False)
+                else:
+                    raise
     finally:
         await bot.session.close()
         await storage.close()
