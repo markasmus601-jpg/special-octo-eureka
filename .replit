@@ -37,3 +37,5 @@ channel = "stable-25_05"
 
 [userenv.production]
 WEBHOOK_HOST = "workspace--samiraadrian482.replit.app"
+
+[userenv.shared]
