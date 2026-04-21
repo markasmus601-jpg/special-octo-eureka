@@ -615,6 +615,9 @@ async def cb_fallback(cb: CallbackQuery):
 
 
 @router.message()
-async def msg_fallback(m: Message, state: FSMContext):
+async def catch_all(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Не понимаю 🤔 Используйте кнопки меню:", reply_markup=main_kb())
+    await m.answer(
+        "👋 <b>Добро пожаловать!</b>\n\nЯ помогу записаться на маникюр 💅\nВыберите действие:",
+        parse_mode="HTML", reply_markup=main_kb()
+    )
