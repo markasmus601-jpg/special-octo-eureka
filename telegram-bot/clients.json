@@ -1,5 +1,6 @@
 [
   {
+    "_comment": "admin_env points to an env var containing one or more admin Telegram IDs separated by commas, e.g. ADMIN_ID=123456789,8615346168",
     "name": "Zapicnamanikure_bot",
     "token_env": "BOT_TOKEN",
     "admin_env": "ADMIN_ID"
