@@ -1,3 +1,4 @@
+import io
 import logging
 from datetime import datetime
 
@@ -6,7 +7,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
     InputMediaPhoto, Message
 )
 
@@ -70,6 +71,7 @@ def admin_kb():
         [InlineKeyboardButton(text="❌ Отменить запись клиента", callback_data="a_cancel")],
         [InlineKeyboardButton(text="💰 Прайс", callback_data="a_prices")],
         [InlineKeyboardButton(text="📸 Портфолио", callback_data="a_photos")],
+        [InlineKeyboardButton(text="🖼 Сгенерировать сторис", callback_data="a_story")],
     ])
 
 
@@ -605,6 +607,134 @@ async def add_photo_caption(m: Message, state: FSMContext, db: Database, admin_i
     await state.clear()
     photos = await db.get_photos()
     await m.answer(f"✅ Фото добавлено! Всего: <b>{len(photos)}</b>", parse_mode="HTML", reply_markup=photos_edit_kb(photos))
+
+
+# ─── ADMIN: сторис ───────────────────────────────────────────────────────────
+
+def _build_story_image(slots_by_date: dict[str, list[str]]) -> bytes:
+    """Render a 1080×1920 Instagram story listing free slots."""
+    from PIL import Image, ImageDraw, ImageFont
+    import os
+
+    W, H = 1080, 1920
+    BG      = (255, 240, 245)
+    CRIMSON = (180, 20,  60)
+    PINK    = (220, 80, 120)
+    DARK    = (40,  10,  20)
+
+    img  = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    # gradient strip at top
+    for y in range(300):
+        r = int(180 + (255 - 180) * y / 300)
+        g = int(20  + (240 - 20)  * y / 300)
+        b = int(60  + (245 - 60)  * y / 300)
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+
+    # try to load a TrueType font, fall back to default
+    def load_font(size: int):
+        for path in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]:
+            if os.path.exists(path):
+                return ImageFont.truetype(path, size)
+        return ImageFont.load_default()
+
+    font_title  = load_font(72)
+    font_date   = load_font(52)
+    font_time   = load_font(40)
+    font_footer = load_font(34)
+
+    # title
+    title = "💅 Свободные окошки"
+    bbox  = draw.textbbox((0, 0), title, font=font_title)
+    tw    = bbox[2] - bbox[0]
+    draw.text(((W - tw) // 2, 80), title, font=font_title, fill="white")
+
+    y = 340
+    months = ["","янв","фев","мар","апр","май","июн","июл","авг","сен","окт","ноя","дек"]
+    days_ru = ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]
+
+    for date_str, times in slots_by_date.items():
+        try:
+            d = datetime.strptime(date_str, "%Y-%m-%d")
+            date_label = f"📅 {d.day} {months[d.month]} ({days_ru[d.weekday()]})"
+        except Exception:
+            date_label = date_str
+
+        draw.text((60, y), date_label, font=font_date, fill=CRIMSON)
+        y += 65
+
+        for t in times:
+            draw.text((100, y), f"🕐 {t}", font=font_time, fill=DARK)
+            y += 52
+
+        y += 20
+        draw.line([(60, y), (W - 60, y)], fill=PINK, width=2)
+        y += 30
+
+        if y > H - 120:
+            break
+
+    # footer
+    footer = "Запись через бота 👇"
+    bbox   = draw.textbbox((0, 0), footer, font=font_footer)
+    fw     = bbox[2] - bbox[0]
+    draw.text(((W - fw) // 2, H - 90), footer, font=font_footer, fill=CRIMSON)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@router.callback_query(F.data == "a_story")
+async def a_story(cb: CallbackQuery, db: Database, admin_ids: list):
+    if not is_admin(cb.from_user.id, admin_ids):
+        await cb.answer()
+        return
+    await cb.answer("Генерирую...")
+    dates = await db.get_dates()
+    if not dates:
+        await cb.message.answer("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        return
+    slots_by_date: dict[str, list[str]] = {}
+    for date in dates:
+        slots_by_date[date] = await db.get_times(date)
+    try:
+        img_bytes = _build_story_image(slots_by_date)
+        await cb.message.answer_photo(
+            BufferedInputFile(img_bytes, filename="story.png"),
+            caption="🖼 Сторис готова!",
+            reply_markup=admin_kb()
+        )
+    except Exception as e:
+        log.error(f"Story generation error: {e}")
+        await cb.message.answer(f"⚠️ Ошибка генерации: {e}", reply_markup=admin_kb())
+
+
+@router.message(Command("story"))
+async def cmd_story(m: Message, db: Database, admin_ids: list):
+    if not is_admin(m.from_user.id, admin_ids):
+        return
+    dates = await db.get_dates()
+    if not dates:
+        await m.answer("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        return
+    slots_by_date: dict[str, list[str]] = {}
+    for date in dates:
+        slots_by_date[date] = await db.get_times(date)
+    try:
+        img_bytes = _build_story_image(slots_by_date)
+        await m.answer_photo(
+            BufferedInputFile(img_bytes, filename="story.png"),
+            caption="🖼 Сторис готова!",
+            reply_markup=admin_kb()
+        )
+    except Exception as e:
+        log.error(f"Story generation error: {e}")
+        await m.answer(f"⚠️ Ошибка генерации: {e}", reply_markup=admin_kb())
 
 
 # ─── fallback ─────────────────────────────────────────────────────────────────
