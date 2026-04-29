@@ -35,6 +35,12 @@ class Database:
                     file_id TEXT NOT NULL,
                     caption TEXT DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT DEFAULT '',
+                    visits INTEGER DEFAULT 0,
+                    last_date TEXT DEFAULT ''
+                );
             """)
             await d.commit()
 
@@ -151,3 +157,42 @@ class Database:
         async with aiosqlite.connect(self.path) as d:
             await d.execute("DELETE FROM photos WHERE id=?", (pid,))
             await d.commit()
+
+    # ── users / bonus ──────────────────────────────────────────────────────────
+
+    async def get_user(self, user_id: int) -> dict | None:
+        async with aiosqlite.connect(self.path) as d:
+            d.row_factory = aiosqlite.Row
+            async with d.execute("SELECT * FROM users WHERE id=?", (user_id,)) as c:
+                r = await c.fetchone()
+                return dict(r) if r else None
+
+    async def upsert_user(self, user_id: int, name: str) -> None:
+        async with aiosqlite.connect(self.path) as d:
+            await d.execute(
+                "INSERT INTO users (id, name) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                (user_id, name)
+            )
+            await d.commit()
+
+    async def increment_visits(self, user_id: int, date: str) -> int:
+        """Increment visit counter and return the new total."""
+        async with aiosqlite.connect(self.path) as d:
+            await d.execute(
+                "UPDATE users SET visits = visits + 1, last_date = ? WHERE id = ?",
+                (date, user_id)
+            )
+            await d.commit()
+            async with d.execute("SELECT visits FROM users WHERE id=?", (user_id,)) as c:
+                r = await c.fetchone()
+                return r[0] if r else 1
+
+    async def get_free_slots(self) -> list[dict]:
+        """Return all free slots ordered by date and time (for story generation)."""
+        async with aiosqlite.connect(self.path) as d:
+            d.row_factory = aiosqlite.Row
+            async with d.execute(
+                "SELECT date, time FROM slots WHERE free=1 ORDER BY date, time"
+            ) as c:
+                return [dict(r) for r in await c.fetchall()]

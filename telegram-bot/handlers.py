@@ -1,3 +1,4 @@
+import io
 import logging
 from datetime import datetime
 
@@ -6,7 +7,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+    BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
     InputMediaPhoto, Message
 )
 
@@ -15,11 +16,23 @@ from db import Database
 log = logging.getLogger(__name__)
 router = Router()
 
+BONUS_CYCLE = 6  # every Nth visit is free
+
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
 
 def is_admin(uid: int, admin_ids: list[int]) -> bool:
     return uid in admin_ids
+
+
+def bonus_text(visits: int) -> str:
+    """Return a human-readable bonus status line."""
+    if visits == 0:
+        return "🎁 Бонус: каждый 6-й визит бесплатно!"
+    remaining = BONUS_CYCLE - (visits % BONUS_CYCLE)
+    if remaining == BONUS_CYCLE:
+        return "🎉 Ваш следующий визит — <b>бесплатный</b>! Запишитесь прямо сейчас 🎁"
+    return f"🎁 До бесплатного визита: <b>{remaining}</b> из {BONUS_CYCLE} (всего визитов: {visits})"
 
 
 def fmt(date: str) -> str:
@@ -70,6 +83,7 @@ def admin_kb():
         [InlineKeyboardButton(text="❌ Отменить запись клиента", callback_data="a_cancel")],
         [InlineKeyboardButton(text="💰 Прайс", callback_data="a_prices")],
         [InlineKeyboardButton(text="📸 Портфолио", callback_data="a_photos")],
+        [InlineKeyboardButton(text="🖼 Сгенерировать сторис", callback_data="a_story")],
     ])
 
 
@@ -146,10 +160,19 @@ class Admin(StatesGroup):
 # ─── /start ──────────────────────────────────────────────────────────────────
 
 @router.message(Command("start"))
-async def cmd_start(m: Message, state: FSMContext):
+async def cmd_start(m: Message, state: FSMContext, db: Database):
     await state.clear()
+    user = m.from_user
+    display_name = user.full_name or user.username or str(user.id)
+    await db.upsert_user(user.id, display_name)
+    user_row = await db.get_user(user.id)
+    visits = user_row["visits"] if user_row else 0
+    bonus = bonus_text(visits)
     await m.answer(
-        "👋 <b>Добро пожаловать!</b>\n\nЯ помогу записаться на маникюр 💅\nВыберите действие:",
+        f"👋 <b>Добро пожаловать, {display_name}!</b>\n\n"
+        f"Я помогу записаться на маникюр 💅\n\n"
+        f"{bonus}\n\n"
+        f"Выберите действие:",
         parse_mode="HTML", reply_markup=main_kb()
     )
 
@@ -298,8 +321,22 @@ async def do_confirm(cb: CallbackQuery, state: FSMContext, db: Database, admin_i
         await cb.message.edit_text("😔 Этот слот уже занят. Выберите другое время.", reply_markup=back_kb())
         await cb.answer()
         return
+
+    # Ensure user row exists (handles users who booked before /start was called)
+    await db.upsert_user(user.id, data["name"])
+    # Track visit and compute bonus status
+    total_visits = await db.increment_visits(user.id, data["date"])
+    remaining = BONUS_CYCLE - (total_visits % BONUS_CYCLE)
+    if remaining == BONUS_CYCLE:
+        bonus_line = "🎉 Этот визит — <b>бесплатный</b>! Покажите это сообщение мастеру 🎁"
+    else:
+        bonus_line = f"🎁 До бесплатного визита: ещё <b>{remaining}</b> из {BONUS_CYCLE}"
+
     await cb.message.edit_text(
-        f"🎉 <b>Запись подтверждена!</b>\n\n📆 {fmt(data['date'])} в {data['time']}\n\nЖдём вас! 💅",
+        f"🎉 <b>Запись подтверждена!</b>\n\n"
+        f"📆 {fmt(data['date'])} в {data['time']}\n\n"
+        f"{bonus_line}\n\n"
+        f"Ждём вас! 💅",
         parse_mode="HTML", reply_markup=back_kb()
     )
     await cb.answer("Записались! ✅")
@@ -307,7 +344,8 @@ async def do_confirm(cb: CallbackQuery, state: FSMContext, db: Database, admin_i
         try:
             await cb.bot.send_message(aid,
                 f"📬 <b>Новая запись!</b>\n\n👤 {data['name']}\n📞 {data['phone']}\n"
-                f"🆔 @{user.username or user.id}\n📆 {fmt(data['date'])} в {data['time']}",
+                f"🆔 @{user.username or user.id}\n📆 {fmt(data['date'])} в {data['time']}\n"
+                f"📊 Визитов всего: {total_visits}",
                 parse_mode="HTML")
         except Exception as e:
             log.error(f"Уведомление админу {aid}: {e}")
@@ -605,6 +643,128 @@ async def add_photo_caption(m: Message, state: FSMContext, db: Database, admin_i
     await state.clear()
     photos = await db.get_photos()
     await m.answer(f"✅ Фото добавлено! Всего: <b>{len(photos)}</b>", parse_mode="HTML", reply_markup=photos_edit_kb(photos))
+
+
+# ─── ADMIN: сторис ───────────────────────────────────────────────────────────
+
+def _generate_story_image(slots: list[dict]) -> bytes:
+    """Generate a 1080×1920 Instagram story image listing free slots."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        raise RuntimeError("Pillow не установлен. Добавьте Pillow в requirements.txt.")
+
+    W, H = 1080, 1920
+    BG = (255, 240, 245)       # нежно-розовый фон
+    ACCENT = (200, 80, 120)    # малиновый акцент
+    TEXT_COLOR = (60, 30, 50)  # тёмно-бордовый текст
+
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    # Decorative header bar
+    draw.rectangle([(0, 0), (W, 220)], fill=ACCENT)
+
+    # Try to load a system font; fall back to default
+    try:
+        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 80)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 52)
+        font_slot = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 56)
+        font_time = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
+    except OSError:
+        font_title = font_sub = font_slot = font_time = ImageFont.load_default()
+
+    # Title
+    draw.text((W // 2, 110), "💅 Запись открыта!", font=font_title, fill="white", anchor="mm")
+
+    # Subtitle
+    draw.text((W // 2, 270), "Свободные окошки:", font=font_sub, fill=ACCENT, anchor="mm")
+
+    # Group slots by date
+    from itertools import groupby
+    grouped = {}
+    for slot in slots:
+        grouped.setdefault(slot["date"], []).append(slot["time"])
+
+    months = ["", "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+    days_ru = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+    y = 340
+    for date_str, times in list(grouped.items())[:8]:  # max 8 dates
+        try:
+            d = datetime.strptime(date_str, "%Y-%m-%d")
+            date_label = f"📅 {d.day} {months[d.month]} ({days_ru[d.weekday()]})"
+        except Exception:
+            date_label = f"📅 {date_str}"
+
+        # Date row background
+        draw.rounded_rectangle([(60, y - 10), (W - 60, y + 70)], radius=20, fill=(255, 220, 235))
+        draw.text((W // 2, y + 30), date_label, font=font_slot, fill=ACCENT, anchor="mm")
+        y += 90
+
+        # Times
+        times_str = "  •  ".join(times[:6])  # max 6 times per date
+        draw.text((W // 2, y + 20), times_str, font=font_time, fill=TEXT_COLOR, anchor="mm")
+        y += 60
+
+        if y > H - 200:
+            break
+
+    # Footer
+    draw.rectangle([(0, H - 160), (W, H)], fill=ACCENT)
+    draw.text((W // 2, H - 80), "Записывайтесь через бот! 💌", font=font_sub, fill="white", anchor="mm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+@router.callback_query(F.data == "a_story")
+async def a_story(cb: CallbackQuery, db: Database, admin_ids: list):
+    if not is_admin(cb.from_user.id, admin_ids):
+        await cb.answer()
+        return
+    await cb.answer("Генерирую сторис…")
+    slots = await db.get_free_slots()
+    if not slots:
+        try:
+            await cb.message.edit_text("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        except Exception:
+            await cb.message.answer("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        return
+    try:
+        image_bytes = _generate_story_image(slots)
+        await cb.message.answer_photo(
+            BufferedInputFile(image_bytes, filename="story.png"),
+            caption=f"🖼 Сторис готова! Свободных слотов: {len(slots)}",
+            reply_markup=admin_kb()
+        )
+    except Exception as e:
+        log.error(f"Ошибка генерации сторис: {e}")
+        try:
+            await cb.message.edit_text(f"⚠️ Ошибка генерации: {e}", reply_markup=admin_kb())
+        except Exception:
+            await cb.message.answer(f"⚠️ Ошибка генерации: {e}", reply_markup=admin_kb())
+
+
+@router.message(Command("story"))
+async def cmd_story(m: Message, db: Database, admin_ids: list):
+    if not is_admin(m.from_user.id, admin_ids):
+        return
+    slots = await db.get_free_slots()
+    if not slots:
+        await m.answer("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        return
+    try:
+        image_bytes = _generate_story_image(slots)
+        await m.answer_photo(
+            BufferedInputFile(image_bytes, filename="story.png"),
+            caption=f"🖼 Сторис готова! Свободных слотов: {len(slots)}",
+            reply_markup=admin_kb()
+        )
+    except Exception as e:
+        log.error(f"Ошибка генерации сторис: {e}")
+        await m.answer(f"⚠️ Ошибка генерации: {e}", reply_markup=admin_kb())
 
 
 # ─── fallback ─────────────────────────────────────────────────────────────────
