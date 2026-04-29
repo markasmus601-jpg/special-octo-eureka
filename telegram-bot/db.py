@@ -8,6 +8,12 @@ class Database:
     async def init(self):
         async with aiosqlite.connect(self.path) as d:
             await d.executescript("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT DEFAULT '',
+                    visits INTEGER DEFAULT 0,
+                    last_date TEXT DEFAULT NULL
+                );
                 CREATE TABLE IF NOT EXISTS slots (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     date TEXT NOT NULL,
@@ -21,6 +27,7 @@ class Database:
                     username TEXT DEFAULT '',
                     name TEXT NOT NULL,
                     phone TEXT NOT NULL,
+                    service TEXT DEFAULT '',
                     date TEXT NOT NULL,
                     time TEXT NOT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -67,7 +74,16 @@ class Database:
             await d.execute("DELETE FROM slots WHERE date=? AND time=?", (date, time))
             await d.commit()
 
-    async def book(self, user_id: int, username: str, name: str, phone: str, date: str, time: str) -> bool:
+    async def upsert_user(self, user_id: int, name: str):
+        async with aiosqlite.connect(self.path) as d:
+            await d.execute(
+                "INSERT INTO users (id, name, visits) VALUES (?, ?, 0) "
+                "ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                (user_id, name)
+            )
+            await d.commit()
+
+    async def book(self, user_id: int, username: str, name: str, phone: str, service: str, date: str, time: str) -> bool:
         async with aiosqlite.connect(self.path) as d:
             async with d.execute("SELECT free FROM slots WHERE date=? AND time=?", (date, time)) as c:
                 row = await c.fetchone()
@@ -75,8 +91,15 @@ class Database:
                 return False
             await d.execute("UPDATE slots SET free=0 WHERE date=? AND time=?", (date, time))
             await d.execute(
-                "INSERT INTO bookings (user_id,username,name,phone,date,time) VALUES (?,?,?,?,?,?)",
-                (user_id, username, name, phone, date, time)
+                "INSERT INTO bookings (user_id,username,name,phone,service,date,time) VALUES (?,?,?,?,?,?,?)",
+                (user_id, username, name, phone, service, date, time)
+            )
+            # Track visit count and last booking date
+            await d.execute(
+                "INSERT INTO users (id, name, visits, last_date) VALUES (?, ?, 1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "name=excluded.name, visits=visits+1, last_date=excluded.last_date",
+                (user_id, name, date)
             )
             await d.commit()
             return True
@@ -151,3 +174,15 @@ class Database:
         async with aiosqlite.connect(self.path) as d:
             await d.execute("DELETE FROM photos WHERE id=?", (pid,))
             await d.commit()
+
+    async def get_free_slots_grouped(self) -> dict[str, list[str]]:
+        """Return {date: [time, ...]} for all free slots, ordered by date and time."""
+        async with aiosqlite.connect(self.path) as d:
+            async with d.execute(
+                "SELECT date, time FROM slots WHERE free=1 ORDER BY date, time"
+            ) as c:
+                rows = await c.fetchall()
+        result: dict[str, list[str]] = {}
+        for date, time in rows:
+            result.setdefault(date, []).append(time)
+        return result

@@ -1,4 +1,7 @@
+import asyncio
+import io
 import logging
+import os
 from datetime import datetime
 
 from aiogram import Router, F
@@ -6,14 +9,24 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
-    InputMediaPhoto, Message
+    BufferedInputFile, CallbackQuery, InlineKeyboardButton,
+    InlineKeyboardMarkup, InputMediaPhoto, Message
 )
 
 from db import Database
 
 log = logging.getLogger(__name__)
 router = Router()
+
+# ─── services ────────────────────────────────────────────────────────────────
+
+SERVICES: list[tuple[str, str]] = [
+    ("manicure",   "💅 Маникюр"),
+    ("pedicure",   "🦶 Педикюр"),
+    ("combo",      "✨ Маникюр + Педикюр"),
+    ("gel",        "💎 Гель-лак"),
+    ("extension",  "🔮 Наращивание"),
+]
 
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
@@ -70,6 +83,7 @@ def admin_kb():
         [InlineKeyboardButton(text="❌ Отменить запись клиента", callback_data="a_cancel")],
         [InlineKeyboardButton(text="💰 Прайс", callback_data="a_prices")],
         [InlineKeyboardButton(text="📸 Портфолио", callback_data="a_photos")],
+        [InlineKeyboardButton(text="🖼 Сгенерировать сторис", callback_data="a_story")],
     ])
 
 
@@ -79,9 +93,15 @@ def back_kb():
     ])
 
 
+def services_kb():
+    rows = [[InlineKeyboardButton(text=label, callback_data=f"svc_{key}")] for key, label in SERVICES]
+    rows.append([InlineKeyboardButton(text="« Назад", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def dates_kb(dates: list[str]):
     rows = [[InlineKeyboardButton(text=fmt(d), callback_data=f"d_{d}")] for d in dates]
-    rows.append([InlineKeyboardButton(text="« Назад", callback_data="menu")])
+    rows.append([InlineKeyboardButton(text="« Назад", callback_data="book")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -125,6 +145,7 @@ def bookings_kb(bookings: list[dict]):
 # ─── FSM ─────────────────────────────────────────────────────────────────────
 
 class Book(StatesGroup):
+    service = State()
     name = State()
     phone = State()
     confirm = State()
@@ -146,8 +167,10 @@ class Admin(StatesGroup):
 # ─── /start ──────────────────────────────────────────────────────────────────
 
 @router.message(Command("start"))
-async def cmd_start(m: Message, state: FSMContext):
+async def cmd_start(m: Message, state: FSMContext, db: Database):
     await state.clear()
+    full_name = m.from_user.full_name or m.from_user.username or ""
+    await db.upsert_user(m.from_user.id, full_name)
     await m.answer(
         "👋 <b>Добро пожаловать!</b>\n\nЯ помогу записаться на маникюр 💅\nВыберите действие:",
         parse_mode="HTML", reply_markup=main_kb()
@@ -223,8 +246,21 @@ async def cb_portfolio(cb: CallbackQuery, db: Database):
 # ─── запись ───────────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "book")
-async def cb_book(cb: CallbackQuery, state: FSMContext, db: Database):
+async def cb_book(cb: CallbackQuery, state: FSMContext):
     await state.clear()
+    await cb.message.edit_text(
+        "💅 <b>Выберите услугу:</b>",
+        parse_mode="HTML", reply_markup=services_kb()
+    )
+    await state.set_state(Book.service)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("svc_"), Book.service)
+async def cb_service(cb: CallbackQuery, state: FSMContext, db: Database):
+    key = cb.data[4:]
+    label = next((lbl for k, lbl in SERVICES if k == key), key)
+    await state.update_data(service=label)
     dates = await db.get_dates()
     if not dates:
         await cb.message.edit_text("😔 Свободных дат нет. Попробуйте позже.", reply_markup=back_kb())
@@ -282,8 +318,12 @@ async def get_phone(m: Message, state: FSMContext):
     await state.update_data(phone=m.text.strip())
     data = await state.get_data()
     await state.set_state(Book.confirm)
+    service_line = f"🛠 {data.get('service', '—')}\n" if data.get("service") else ""
     await m.answer(
-        f"📋 <b>Проверьте данные:</b>\n\n👤 {data['name']}\n📞 {data['phone']}\n📆 {fmt(data['date'])} в {data['time']}\n\nВсё верно?",
+        f"📋 <b>Проверьте данные:</b>\n\n"
+        f"👤 {data['name']}\n📞 {data['phone']}\n"
+        f"{service_line}"
+        f"📆 {fmt(data['date'])} в {data['time']}\n\nВсё верно?",
         parse_mode="HTML", reply_markup=confirm_kb()
     )
 
@@ -292,14 +332,18 @@ async def get_phone(m: Message, state: FSMContext):
 async def do_confirm(cb: CallbackQuery, state: FSMContext, db: Database, admin_ids: list):
     data = await state.get_data()
     user = cb.from_user
-    ok = await db.book(user.id, user.username or "", data["name"], data["phone"], data["date"], data["time"])
+    service = data.get("service", "")
+    ok = await db.book(user.id, user.username or "", data["name"], data["phone"], service, data["date"], data["time"])
     await state.clear()
     if not ok:
         await cb.message.edit_text("😔 Этот слот уже занят. Выберите другое время.", reply_markup=back_kb())
         await cb.answer()
         return
+    service_line = f"🛠 {service}\n" if service else ""
     await cb.message.edit_text(
-        f"🎉 <b>Запись подтверждена!</b>\n\n📆 {fmt(data['date'])} в {data['time']}\n\nЖдём вас! 💅",
+        f"🎉 <b>Запись подтверждена!</b>\n\n"
+        f"{service_line}"
+        f"📆 {fmt(data['date'])} в {data['time']}\n\nЖдём вас! 💅",
         parse_mode="HTML", reply_markup=back_kb()
     )
     await cb.answer("Записались! ✅")
@@ -307,7 +351,9 @@ async def do_confirm(cb: CallbackQuery, state: FSMContext, db: Database, admin_i
         try:
             await cb.bot.send_message(aid,
                 f"📬 <b>Новая запись!</b>\n\n👤 {data['name']}\n📞 {data['phone']}\n"
-                f"🆔 @{user.username or user.id}\n📆 {fmt(data['date'])} в {data['time']}",
+                f"🆔 @{user.username or user.id}\n"
+                f"{service_line}"
+                f"📆 {fmt(data['date'])} в {data['time']}",
                 parse_mode="HTML")
         except Exception as e:
             log.error(f"Уведомление админу {aid}: {e}")
@@ -605,6 +651,164 @@ async def add_photo_caption(m: Message, state: FSMContext, db: Database, admin_i
     await state.clear()
     photos = await db.get_photos()
     await m.answer(f"✅ Фото добавлено! Всего: <b>{len(photos)}</b>", parse_mode="HTML", reply_markup=photos_edit_kb(photos))
+
+
+# ─── ADMIN: story via callback ───────────────────────────────────────────────
+
+@router.callback_query(F.data == "a_story")
+async def a_story_cb(cb: CallbackQuery, db: Database, admin_ids: list):
+    if not is_admin(cb.from_user.id, admin_ids):
+        await cb.answer()
+        return
+    slots = await db.get_free_slots_grouped()
+    if not slots:
+        await cb.message.edit_text("😔 Нет свободных слотов для сторис.", reply_markup=admin_kb())
+        await cb.answer()
+        return
+    await cb.message.edit_text("⏳ Генерирую сторис...", reply_markup=None)
+    await cb.answer()
+    try:
+        img_bytes = await asyncio.get_event_loop().run_in_executor(
+            None, _build_story_image, slots
+        )
+        photo = BufferedInputFile(img_bytes, filename="story.png")
+        total = sum(len(t) for t in slots.values())
+        caption = (
+            f"📸 <b>Сторис готова!</b>\n\n"
+            f"📅 Дат: <b>{len(slots)}</b>  •  🕐 Слотов: <b>{total}</b>\n\n"
+            f"Сохраните и опубликуйте в Instagram Stories."
+        )
+        await cb.message.answer_photo(photo, caption=caption, parse_mode="HTML", reply_markup=admin_kb())
+    except Exception as e:
+        log.error(f"Story generation error: {e}", exc_info=True)
+        await cb.message.answer(f"❌ Ошибка генерации сторис: {e}", reply_markup=admin_kb())
+
+
+# ─── ADMIN: story generation ─────────────────────────────────────────────────
+
+def _build_story_image(slots: dict[str, list[str]]) -> bytes:
+    """Generate a 1080×1920 Instagram story PNG with available booking slots."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    W, H = 1080, 1920
+    BG_TOP    = (255, 182, 193)   # soft pink
+    BG_BOTTOM = (255, 105, 135)   # deeper rose
+    CARD_BG   = (255, 255, 255, 220)
+    TEXT_DARK = (60, 20, 40)
+    TEXT_LIGHT = (255, 255, 255)
+    ACCENT    = (220, 50, 90)
+
+    img = Image.new("RGBA", (W, H), BG_TOP)
+    draw = ImageDraw.Draw(img)
+
+    # Gradient background (simple vertical blend)
+    for y in range(H):
+        t = y / H
+        r = int(BG_TOP[0] * (1 - t) + BG_BOTTOM[0] * t)
+        g = int(BG_TOP[1] * (1 - t) + BG_BOTTOM[1] * t)
+        b = int(BG_TOP[2] * (1 - t) + BG_BOTTOM[2] * t)
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+
+    # Font loading — fall back to default if DejaVu not found
+    def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+        candidates = [
+            f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
+            f"/usr/share/fonts/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
+            f"/usr/share/fonts/truetype/liberation/LiberationSans{'-Bold' if bold else ''}.ttf",
+        ]
+        for path in candidates:
+            if os.path.exists(path):
+                return ImageFont.truetype(path, size)
+        return ImageFont.load_default()
+
+    font_title  = load_font(80, bold=True)
+    font_sub    = load_font(44)
+    font_date   = load_font(52, bold=True)
+    font_time   = load_font(40)
+    font_footer = load_font(36)
+
+    # ── Header ──
+    title = "💅 Запись открыта!"
+    draw.text((W // 2, 120), title, font=font_title, fill=TEXT_LIGHT, anchor="mm")
+    draw.text((W // 2, 210), "Выберите удобное время", font=font_sub, fill=TEXT_LIGHT, anchor="mm")
+
+    # ── Decorative line ──
+    draw.rectangle([(120, 250), (W - 120, 256)], fill=(255, 255, 255, 160))
+
+    # ── Slot cards ──
+    months = ["", "янв", "фев", "мар", "апр", "май", "июн",
+              "июл", "авг", "сен", "окт", "ноя", "дек"]
+    days_ru = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+    card_x = 80
+    card_w = W - 160
+    card_h = 160
+    gap    = 24
+    y_cur  = 300
+
+    max_dates = 6  # cap to avoid overflow
+
+    for date_str, times in list(slots.items())[:max_dates]:
+        if y_cur + card_h > H - 200:
+            break
+        try:
+            d = datetime.strptime(date_str, "%Y-%m-%d")
+            date_label = f"{d.day} {months[d.month]} ({days_ru[d.weekday()]})"
+        except Exception:
+            date_label = date_str
+
+        # Card background (rounded feel via rectangle)
+        card_rect = [card_x, y_cur, card_x + card_w, y_cur + card_h]
+        card_layer = Image.new("RGBA", (card_w, card_h), (255, 255, 255, 210))
+        img.paste(card_layer, (card_x, y_cur), card_layer)
+
+        # Date label
+        draw.text((card_x + 30, y_cur + 28), date_label, font=font_date, fill=ACCENT)
+
+        # Times on the right side
+        times_str = "  •  ".join(times[:8])
+        if len(times) > 8:
+            times_str += f"  +{len(times) - 8}"
+        draw.text((card_x + 30, y_cur + 95), times_str, font=font_time, fill=TEXT_DARK)
+
+        y_cur += card_h + gap
+
+    # ── Footer ──
+    footer_y = H - 140
+    draw.rectangle([(0, footer_y - 20), (W, H)], fill=(60, 20, 40, 200))
+    draw.text((W // 2, footer_y + 30), "Записаться → /start в боте", font=font_footer, fill=TEXT_LIGHT, anchor="mm")
+    draw.text((W // 2, footer_y + 80), "💅 Маникюр • Педикюр • Гель-лак", font=font_footer, fill=(255, 200, 210), anchor="mm")
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+@router.message(Command("story"))
+async def cmd_story(m: Message, db: Database, admin_ids: list):
+    """Admin command: generate and send an Instagram story with free slots."""
+    if not is_admin(m.from_user.id, admin_ids):
+        return
+    slots = await db.get_free_slots_grouped()
+    if not slots:
+        await m.answer("😔 Нет свободных слотов для сторис.")
+        return
+    await m.answer("⏳ Генерирую сторис...")
+    try:
+        img_bytes = await asyncio.get_event_loop().run_in_executor(
+            None, _build_story_image, slots
+        )
+        photo = BufferedInputFile(img_bytes, filename="story.png")
+        total = sum(len(t) for t in slots.values())
+        caption = (
+            f"📸 <b>Сторис готова!</b>\n\n"
+            f"📅 Дат: <b>{len(slots)}</b>  •  🕐 Слотов: <b>{total}</b>\n\n"
+            f"Сохраните и опубликуйте в Instagram Stories."
+        )
+        await m.answer_photo(photo, caption=caption, parse_mode="HTML")
+    except Exception as e:
+        log.error(f"Story generation error: {e}", exc_info=True)
+        await m.answer(f"❌ Ошибка генерации сторис: {e}")
 
 
 # ─── fallback ─────────────────────────────────────────────────────────────────
